@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { loadCommerceConfig } from '../src/commerce/config';
 import { DeliveryService, extractScreenTarget } from '../src/commerce/delivery';
 import { DeliverableStore } from '../src/commerce/store';
-import type { Seller } from '../src/commerce/seller';
+import { SERVICE_DEFAULTS, withServiceDefaults, type Seller } from '../src/commerce/seller';
 
 const CURRENCY = '0xc70B8741B8B07A6d61E54fd4B20f22Fa648E5565';
 const VERIFYING = '0xa206c0517B6371C6638CD9e4a42Cc9f02A33B0DE';
@@ -89,7 +89,66 @@ describe('DeliveryService.notifyFunded', () => {
   });
 });
 
+describe('withServiceDefaults', () => {
+  it('fills task_description and both terms keys for a bare price request', () => {
+    const out = withServiceDefaults({ skill: 'negotiate' });
+    expect(out.task_description).toBe(SERVICE_DEFAULTS.taskDescription);
+    expect(out.terms).toEqual({
+      deliverables: SERVICE_DEFAULTS.deliverables,
+      quality_standards: SERVICE_DEFAULTS.qualityStandards,
+    });
+    expect((out as { skill: string }).skill).toBe('negotiate');
+  });
+
+  it('preserves buyer-supplied task and terms, and fills only missing term keys', () => {
+    const out = withServiceDefaults({
+      task_description: 'Screen 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c on chain 97',
+      terms: { deliverables: 'custom report' },
+    });
+    expect(out.task_description).toBe('Screen 0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c on chain 97');
+    expect(out.terms).toEqual({
+      deliverables: 'custom report',
+      quality_standards: SERVICE_DEFAULTS.qualityStandards,
+    });
+  });
+
+  it('treats blank/invalid fields as missing and does not mutate the input', () => {
+    const input = { task_description: '   ', terms: ['nope'] } as Record<string, unknown>;
+    const out = withServiceDefaults(input);
+    expect(out.task_description).toBe(SERVICE_DEFAULTS.taskDescription);
+    expect(out.terms).toEqual({
+      deliverables: SERVICE_DEFAULTS.deliverables,
+      quality_standards: SERVICE_DEFAULTS.qualityStandards,
+    });
+    expect(input.task_description).toBe('   ');
+    expect(input.terms).toEqual(['nope']);
+  });
+});
+
 describe('quote signing (hermetic)', () => {
+  it('a bare price request (defaults applied) is accepted and carries the flat price', async () => {
+    const wallet = new EVMWalletProvider({ password: 'pw', privateKey: KEY });
+    const handler = new NegotiationHandler({
+      servicePrice: '100000000000000000',
+      currency: CURRENCY,
+      walletProvider: wallet,
+      chainId: 97,
+      verifyingContract: VERIFYING,
+      quoteTtlSeconds: 900,
+    });
+
+    // The shape the Pokter probe / hire page sends: a price request, no terms.
+    const envelope = (await handler.negotiate(withServiceDefaults({ skill: 'negotiate' }))).toDict() as {
+      response: { accepted: boolean; terms: { price: string; currency: string } };
+      provider_sig: string;
+    };
+
+    expect(envelope.response.accepted).toBe(true);
+    expect(envelope.response.terms.price).toBe('100000000000000000');
+    expect(getAddress(envelope.response.terms.currency)).toBe(getAddress(CURRENCY));
+    expect(envelope.provider_sig).toMatch(/^0x[0-9a-fA-F]+$/);
+  });
+
   it('signs a negotiation hash that recovers to the seller wallet', async () => {
     const account = privateKeyToAccount(KEY);
     const wallet = new EVMWalletProvider({ password: 'pw', privateKey: KEY });
